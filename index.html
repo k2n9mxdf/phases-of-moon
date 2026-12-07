@@ -339,7 +339,8 @@ float eclLight=1.0;
     float pr=length(q-t*uA), rU=uG*(uR0-t*uK), rP=uG*(uR0+t*uK), aU=abs(rU);
     float minF=rU<0.0?max(0.0,1.0-(uR0*uR0)/(t*uK*t*uK)):0.0;
     eclLight=mix(minF,1.0,clamp((pr-aU)/max(rP-aU,1e-4),0.0,1.0));
-    totalEmissiveRadiance*=(1.0-smoothstep(rU-0.01,rU+0.01,pr))*step(0.0,dot(vWP-uC,-uA));
+    float rel=clamp(pr/max(rU,1e-4),0.0,1.0);
+    totalEmissiveRadiance*=(1.0-smoothstep(rU-0.01,rU+0.01,pr))*step(0.0,dot(vWP-uC,-uA))*(0.6+0.7*rel*rel);
   } else totalEmissiveRadiance*=0.0;
 }`)
       .replace('* getShadowMask();','* getShadowMask() * eclLight;');
@@ -629,7 +630,7 @@ function place(){
   moonPen.quaternion.copy(tube.quaternion); moonPen.position.copy(moon.position).addScaledVector(A,LP/2);
   const li=lunarInfo(day);
   const glow=li.ecl?0.4+0.6*li.depth:0;
-  moonMat.emissive.setRGB(0.42*glow,0.11*glow,0.04*glow);
+  moonMat.emissive.setRGB(0.8*glow,0.22*glow,0.09*glow);
   A.copy(S).negate();
   moonU.uO.value.copy(sys.position); moonU.uA.value.copy(A); moonU.uC.value.copy(moonW); moonU.uK.value=sR;
   earthU.uO.value.copy(moonW); earthU.uA.value.copy(A); earthU.uC.value.copy(sys.position); earthU.uR0.value=RM; earthU.uK.value=sR;
@@ -770,7 +771,10 @@ function drawSky(){
     const daz=((su.az-mo.az+540)%360)-180;
     const ang=Math.atan2(-(su.alt-mo.alt)/86*hy*0.95, daz/240*w);
     g.save(); g.translate(cx,cy); g.rotate(ang);
-    g.shadowColor='rgba(255,250,230,0.6)'; g.shadowBlur=10*(1-dayT); g.globalAlpha=1-0.35*dayT;
+    // The Moon's glow fades and reddens as it goes into Earth's umbra: a blood moon is dim, with no bright halo
+    const ed=li.ecl?li.depth:0;
+    g.shadowColor=`rgba(255,${Math.round(250-170*ed)},${Math.round(230-200*ed)},${(0.6*(1-0.85*ed)).toFixed(3)})`;
+    g.shadowBlur=10*(1-dayT)*(1-0.7*ed); g.globalAlpha=1-0.35*dayT;
     g.fillStyle='#f2eee2';
     g.beginPath(); g.arc(0,0,r,-Math.PI/2,Math.PI/2,false);
     const tx=r*(1-2*k);
@@ -782,8 +786,15 @@ function drawSky(){
       vP.copy(A).multiplyScalar(li.t).addScaledVector(oP,-RE).normalize();
       const [ox,oy]=skyOff(vT,vP), kk=r/aM, rs=r*li.rU/RM, sx=ox*kk, sy=oy*kk;
       g.clip(); g.rotate(-ang); g.shadowBlur=0;
-      const col=li.total?'150,60,36':'86,48,40', gr=g.createRadialGradient(sx,sy,rs*0.95,sx,sy,rs*1.05);
-      gr.addColorStop(0,`rgb(${col})`); gr.addColorStop(1,`rgba(${col},0)`);
+      // The umbra is darkest and reddest at its centre and brighter orange towards its edge, so a Moon that goes
+      // deep into the shadow looks darker red than one that only just goes in. While only part of the Moon is in
+      // the shadow, the bright part dazzles and the shadowed part looks dark grey-brown; it turns red near totality.
+      const red=clamp01((li.depth-0.75)/0.25), grey=[62,48,44];
+      const c=(rgb)=>rgb.map((v,i)=>Math.round(grey[i]+(v-grey[i])*red)).join(',');
+      const gr=g.createRadialGradient(sx,sy,0,sx,sy,rs*1.04);
+      gr.addColorStop(0,`rgb(${c([66,16,10])})`); gr.addColorStop(0.55,`rgb(${c([128,38,20])})`);
+      gr.addColorStop(0.85,`rgb(${c([182,74,34])})`); gr.addColorStop(0.94,`rgb(${c([214,122,62])})`);
+      gr.addColorStop(1,`rgba(${c([214,122,62])},0)`);
       g.fillStyle=gr; g.fillRect(-r-4,-r-4,2*r+8,2*r+8);
     }
     g.restore();
