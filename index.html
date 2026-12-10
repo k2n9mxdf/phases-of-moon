@@ -134,7 +134,7 @@ details.card summary:focus-visible{outline:3px solid var(--sun);outline-offset:4
       <button class="when" id="when" aria-haspopup="dialog" aria-expanded="false" aria-controls="datePop">Day 1</button>
       <div class="pop" id="datePop" role="dialog" aria-label="Go to a date" hidden>
         <span id="dPlace">Local time</span>
-        <label>Date <input type="date" id="dIn" min="1900-01-01" max="2100-12-31"></label>
+        <label>Date <input type="date" id="dIn" min="0001-01-01" max="9999-12-31"></label>
         <label>Time <input type="time" id="tIn"></label>
         <div class="btns"><button type="button" class="main" id="dGo">Go</button><button type="button" id="dNow">Now</button></div>
       </div>
@@ -200,7 +200,9 @@ details.card summary:focus-visible{outline:3px solid var(--sun);outline-offset:4
 <script>
 {
 const P=29.530588853, Y=365.25, RE=1, MS=864e5, RAD=Math.PI/180;
-const NOW=Date.now(), YEAR=new Date(NOW).getUTCFullYear(), YEAR0=Date.UTC(YEAR,0,1);
+// Milliseconds since 1970 for a UTC date; unlike Date.UTC, years 0 to 99 are not read as 1900 to 1999
+function utc(y,mo,d,h=0,mi=0){const t=new Date(0);t.setUTCFullYear(y,mo,d);t.setUTCHours(h,mi,0,0);return t.getTime()}
+const NOW=Date.now(), YEAR=new Date(NOW).getUTCFullYear(), YEAR0=utc(YEAR,0,1);
 // Mean Moon age at YEAR0, from the new Moon of 6 January 2000; used only as a first guess for exact new and full Moons
 const OFF=(((YEAR0-Date.UTC(2000,0,6,18,14))/MS)%P+P)%P;
 
@@ -226,11 +228,30 @@ const BT=[[0,0,0,1,5128122],[0,0,1,1,280602],[0,0,1,-1,277693],[2,0,0,-1,173237]
 [0,0,3,1,1107],[4,0,0,-1,1021],[4,0,-1,1,833]];
 const AST=(()=>{
   const JD0=2440587.5+YEAR0/MS;
-  // Terrestrial time minus universal time, in seconds (good to a second or two this century)
-  const deltaT=jd=>{const y=2000+(jd-2451545)/365.25;return y<2005?64.7:Math.min(90,69.2+0.3*(y-2026))};
+  // Terrestrial time minus universal time, in seconds: Espenak and Meeus (NASA) before 2005, a recent fit to 2100,
+  // then their long-term parabola. Earth's spin is not predictable that far ahead, so far-future clock times are rough.
+  const pv=(x,c)=>c.reduceRight((a,k)=>a*x+k,0), farDT=y=>-20+32*((y-1820)/100)**2;
+  const deltaT=jd=>{
+    const y=2000+(jd-2451545)/365.25;
+    if(y<-500) return farDT(y);
+    if(y<500) return pv(y/100,[10583.6,-1014.41,33.78311,-5.952053,-0.1798452,0.022174192,0.0090316521]);
+    if(y<1600) return pv((y-1000)/100,[1574.2,-556.01,71.23472,0.319781,-0.8503463,-0.005050998,0.0083572073]);
+    if(y<1700) return pv(y-1600,[120,-0.9808,-0.01532,1/7129]);
+    if(y<1800) return pv(y-1700,[8.83,0.1603,-0.0059285,0.00013336,-1/1174000]);
+    if(y<1860) return pv(y-1800,[13.72,-0.332447,0.0068612,0.0041116,-0.00037436,0.0000121272,-0.0000001699,0.000000000875]);
+    if(y<1900) return pv(y-1860,[7.62,0.5737,-0.251754,0.01680668,-0.0004473624,1/233174]);
+    if(y<1920) return pv(y-1900,[-2.79,1.494119,-0.0598939,0.0061966,-0.000197]);
+    if(y<1941) return pv(y-1920,[21.20,0.84493,-0.076100,0.0020936]);
+    if(y<1961) return pv(y-1950,[29.07,0.407,-1/233,1/2547]);
+    if(y<1986) return pv(y-1975,[45.45,1.067,-1/260,-1/718]);
+    if(y<2005) return pv(y-2000,[63.86,0.3345,-0.060374,0.0017275,0.000651814,0.00002373599]);
+    if(y<2100) return Math.min(90,69.2+0.3*(y-2026));
+    return 90+farDT(y)-farDT(2100);
+  };
   const ttT=d=>{const jd=JD0+d;return (jd+deltaT(jd)/86400-2451545)/36525};
   const nut=T=>-0.00478*Math.sin((125.04452-1934.136261*T)*RAD); // nutation in longitude, degrees
-  const oblq=T=>(23.439291-0.0130042*T+0.00256*Math.cos((125.04-1934.136*T)*RAD))*RAD;
+  // Obliquity of the ecliptic (Laskar, good for 10,000 years either side of 2000) plus its nutation
+  const oblq=T=>(pv(T/100,[84381.448,-4680.93,-1.55,1999.25,-51.38,-249.67,-39.05,7.12,27.87,5.79,2.45])/3600+0.00256*Math.cos((125.04-1934.136*T)*RAD))*RAD;
   const mc=[], sc=[];
   function moon(d){
     for(const c of mc) if(c.d===d) return c;
@@ -268,7 +289,9 @@ const AST=(()=>{
     const jd=JD0+d, T=(jd-2451545)/36525, Tt=ttT(d);
     return ((280.46061837+360.98564736629*(jd-2451545)+0.000387933*T*T+nut(Tt)*Math.cos(oblq(Tt)))%360)*RAD;
   }
-  return {moon,sun,gast,oblq:d=>oblq(ttT(d))};
+  // How far real new Moons drift from a fixed-length month (Meeus 49.1, and TT to UT), in days; 0 in 2000
+  function drift(d){const T=(JD0+d-2451545)/36525;return 0.00015437*T*T-1.5e-7*T**3+7.3e-10*T**4-(deltaT(JD0+d)-64)/86400}
+  return {moon,sun,gast,oblq:d=>oblq(ttT(d)),drift};
 })();
 
 // Model sizes in Earth radii. Real scale: Moon 60.27 Earth radii away on average, radius 0.2724.
@@ -469,8 +492,8 @@ const phaseFrac=d=>elong(d)/360;
 const syzCache=new Map(), eclCache=new Map();
 function syzAt(k){
   let t=syzCache.get(k); if(t!==undefined) return t;
-  t=k*P/2-OFF; const tg=((k%2)+2)%2?180:0;
-  for(let i=0;i<5;i++){let e=elong(t)-tg;e=((e+540)%360)-180;t-=e/12.19}
+  t=k*P/2-OFF; t+=AST.drift(t); const tg=((k%2)+2)%2?180:0;
+  for(let i=0;i<8;i++){let e=elong(t)-tg;e=((e+540)%360)-180;t-=e/12.19;if(Math.abs(e)<1e-7)break}
   syzCache.set(k,t); return t;
 }
 function eclAtSyz(k){
@@ -478,7 +501,9 @@ function eclAtSyz(k){
   e=((k%2)+2)%2?lunarInfo(syzAt(k)).ecl:solarEcl(syzAt(k));
   eclCache.set(k,e); return e;
 }
-const kBelow=d=>Math.floor((d+OFF)/(P/2))-2;
+// Half-months since the reference new Moon, as a real number (k at a new or full Moon is close to a whole number)
+const kOf=d=>(d-AST.drift(d)+OFF)/(P/2);
+const kBelow=d=>Math.floor(kOf(d))-2;
 // First new (parity 0) or full (parity 1) Moon after d, or last one before d
 function nextSyz(d,par){let k=kBelow(d);while(syzAt(k)<=d+0.01||((k%2)+2)%2!==par)k++;return syzAt(k)}
 function prevSyz(d,par){let k=kBelow(d)+5;while(syzAt(k)>=d-0.01||((k%2)+2)%2!==par)k--;return syzAt(k)}
@@ -510,9 +535,11 @@ const tzFmt={}, tzMemo={};
 function tzOff(d){
   const t=YEAR0+d*MS, key=loc.tz+'|'+Math.floor(t/9e5);
   if(tzMemo[key]!==undefined) return tzMemo[key];
-  const f=tzFmt[loc.tz]||(tzFmt[loc.tz]=new Intl.DateTimeFormat('en-GB',{timeZone:loc.tz,hourCycle:'h23',year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric'}));
+  const f=tzFmt[loc.tz]||(tzFmt[loc.tz]=new Intl.DateTimeFormat('en-GB',{timeZone:loc.tz,hourCycle:'h23',hour:'numeric',minute:'numeric'}));
   const p={}; f.formatToParts(new Date(t)).forEach(x=>p[x.type]=+x.value);
-  const off=Math.round((Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute)-Math.floor(t/6e4)*6e4)/9e5)/4;
+  // Clock minutes minus UTC minutes of the day, wrapped into -10 to +14 hours
+  let m=(p.hour*60+p.minute-Math.floor(t/6e4)%1440+2880)%1440; if(m>840) m-=1440;
+  const off=Math.round(m/15)/4;
   return tzMemo[key]=off;
 }
 const localH=d=>d*24+tzOff(d);
@@ -536,8 +563,8 @@ if(!playing) day=nightAt(day,hour);
 // While playing it shows the chosen time of night on each night, like a Moon diary.
 const skyTime=()=>(!playing||slowing)?day:nightAt(day,hour);
 function windowFor(d){
-  if(range==='month'){let k=2*Math.floor((d+OFF)/P);while(syzAt(k)>d)k-=2;while(syzAt(k+2)<=d)k+=2;return [syzAt(k),syzAt(k+2)]}
-  const y=new Date(YEAR0+d*MS).getUTCFullYear();return [(Date.UTC(y,0,1)-YEAR0)/MS,(Date.UTC(y+1,0,1)-YEAR0)/MS];
+  if(range==='month'){let k=2*Math.floor(kOf(d)/2);while(syzAt(k)>d)k-=2;while(syzAt(k+2)<=d)k+=2;return [syzAt(k),syzAt(k+2)]}
+  const y=new Date(YEAR0+d*MS).getUTCFullYear();return [(utc(y,0,1)-YEAR0)/MS,(utc(y+1,0,1)-YEAR0)/MS];
 }
 const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 function refreshWin(force){
@@ -546,14 +573,14 @@ function refreshWin(force){
   winA=a; winB=b;
   const len=b-a, pct=d=>((d-a)/len*100).toFixed(3)+'%';
   let marks='';
-  for(let k=2*Math.floor((a+OFF)/P)-2;syzAt(k)<b-1e-6;k++){
+  for(let k=2*Math.floor(kOf(a)/2)-2;syzAt(k)<b-1e-6;k++){
     const t=syzAt(k); if(t<a-1e-6) continue;
     marks+=((k%2)+2)%2?`<i data-d="${t}" style="left:${pct(t)}" title="Full Moon"></i>`:`<i class="nm" data-d="${t}" style="left:${pct(t)}" title="New Moon"></i>`;
   }
   $('marks').innerHTML=marks;
   let ticks='';
   if(range==='month'){for(const t of [0,7,14,21,28]) ticks+=`<span style="left:${pct(a+t)}">${fmtDate(a+t)}</span>`}
-  else{const y=new Date(YEAR0+a*MS+MS).getUTCFullYear();MON.forEach((m,k)=>{ticks+=`<span style="left:${pct((Date.UTC(y,k,15)-YEAR0)/MS)}">${m}</span>`})}
+  else{const y=new Date(YEAR0+a*MS+MS).getUTCFullYear();MON.forEach((m,k)=>{ticks+=`<span style="left:${pct((utc(y,k,15)-YEAR0)/MS)}">${m}</span>`})}
   $('ticks').innerHTML=ticks;
 }
 // While paused the model clock stays at the chosen time of night, so the 3D view and the sky box agree
@@ -569,7 +596,7 @@ function setPlaying(p){
 }
 function counts(){
   let full=0, ecl=0, sol=0;
-  for(let k=2*Math.floor((winA+OFF)/P)-2;syzAt(k)<=day;k++){
+  for(let k=2*Math.floor(kOf(winA)/2)-2;syzAt(k)<=day;k++){
     const t=syzAt(k); if(t<winA-1e-6) continue;
     if(((k%2)+2)%2){full++;if(eclAtSyz(k))ecl++} else if(eclAtSyz(k)) sol++;
   }
@@ -838,7 +865,7 @@ function loop(t){
     // (ECL_ZONE days either side of the new or full Moon) instead of flashing past it.
     // The zone is wider when the Moon is closer, because it then spends longer in a shadow.
     const zone=ECL_ZONE*60/D, slow=ECL_SPEED*60/D;
-    const k0=Math.round((day+OFF)/(P/2)), near=Math.abs(day-syzAt(k0))<zone+1e-6&&eclAtSyz(k0);
+    const k0=Math.round(kOf(day)), near=Math.abs(day-syzAt(k0))<zone+1e-6&&eclAtSyz(k0);
     slowing=near;
     let nd=day+dt*(near?Math.min(speed,slow):speed);
     if(!near){
@@ -905,7 +932,7 @@ $('when').addEventListener('click',e=>{
 function goDate(){
   const dv=$('dIn').value.split('-').map(Number), tv=($('tIn').value||'19:00').split(':').map(Number);
   if(dv.length!==3||dv.some(isNaN)) return;
-  const local=(Date.UTC(dv[0],dv[1]-1,dv[2],tv[0]||0,tv[1]||0)-YEAR0)/MS;
+  const local=(utc(dv[0],dv[1]-1,dv[2],tv[0]||0,tv[1]||0)-YEAR0)/MS;
   let d=local-tzOff(local)/24; d=local-tzOff(d)/24;
   setMoment(d); openPop(null,false); $('when').focus();
 }
